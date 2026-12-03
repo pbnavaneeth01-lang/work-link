@@ -1,0 +1,535 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------
+    // GLOBAL HELPERS
+    // ---------------------------------------------------------
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isValidId(id) { return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email == 'synergicsquad237@gmail.com'
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Default Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // HEALTH CHECK (read-only connectivity check)
+    // ---------------------------------------------------------
+    match /health/ping {
+      allow get: if true;
+    }
+
+    // ---------------------------------------------------------
+    // ADMINS COLLECTION
+    // ---------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // USERS COLLECTION & OWNER SUBCOLLECTIONS
+    // ---------------------------------------------------------
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'role', 'email']) &&
+             data.keys().hasOnly([
+               'uid', 'name', 'role', 'email', 'phone', 'aadhaarVerified',
+               'verificationStatus', 'verificationRef', 'locationCity', 'avatar',
+               'upiId', 'rating', 'completedJobsCount', 'totalEarningsInr', 'skills', 'bio'
+             ]) &&
+             isValidId(data.uid) &&
+             data.uid == request.auth.uid &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+             data.role in ['worker', 'employer'] &&
+             data.email is string && data.email.size() <= 150 &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+             (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 80)) &&
+             (!('locationCity' in data) || (data.locationCity is string && data.locationCity.size() <= 60)) &&
+             (!('aadhaarVerified' in data) || data.aadhaarVerified is bool) &&
+             (!('verificationStatus' in data) || data.verificationStatus in ['unverified', 'pending_review', 'verified']) &&
+             (!('verificationRef' in data) || (data.verificationRef is string && data.verificationRef.size() <= 120)) &&
+             (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
+             (!('completedJobsCount' in data) || (data.completedJobsCount is int && data.completedJobsCount >= 0)) &&
+             (!('totalEarningsInr' in data) || (data.totalEarningsInr is number && data.totalEarningsInr >= 0)) &&
+             (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 150000 && (data.avatar == '' || data.avatar.matches('^https?://.+') || data.avatar.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')))) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 1000)) &&
+             (!('skills' in data) || (data.skills is list && data.skills.size() <= 30 && (data.skills.size() == 0 || data.skills[0] is string)));
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasAll(['id', 'uid', 'role', 'text', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'uid', 'role', 'text', 'mode', 'createdAt', 'webSources', 'mapSources']) &&
+             isValidId(data.id) &&
+             data.uid == userId &&
+             data.role in ['user', 'model'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 10000 &&
+             (!('mode' in data) || (data.mode is string && data.mode.size() <= 40)) &&
+             data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    function isValidSavedPlace(data, userId) {
+      return data.keys().hasAll(['id', 'uid', 'title', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'uid', 'title', 'uri', 'note', 'createdAt']) &&
+             isValidId(data.id) &&
+             data.uid == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             (!('uri' in data) || (data.uri is string && data.uri.size() <= 500)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+             data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    function isValidTranscription(data, userId) {
+      return data.keys().hasAll(['id', 'uid', 'text', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'uid', 'text', 'languageHint', 'createdAt']) &&
+             isValidId(data.id) &&
+             data.uid == userId &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 10000 &&
+             (!('languageHint' in data) || (data.languageHint is string && data.languageHint.size() <= 40)) &&
+             data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      allow create: if isOwner(userId) &&
+                      isValidId(userId) &&
+                      isValidUser(incoming()) &&
+                      (!('aadhaarVerified' in incoming()) || incoming().aadhaarVerified == false) &&
+                      (!('verificationStatus' in incoming()) || incoming().verificationStatus == 'unverified') &&
+                      (!('rating' in incoming()) || incoming().rating == 0) &&
+                      (!('completedJobsCount' in incoming()) || incoming().completedJobsCount == 0) &&
+                      (!('totalEarningsInr' in incoming()) || incoming().totalEarningsInr == 0);
+
+      allow update: if isValidId(userId) && isValidUser(incoming()) && incoming().uid == existing().uid && (
+        (
+          isOwner(userId) &&
+          (!('aadhaarVerified' in existing()) || incoming().aadhaarVerified == existing().aadhaarVerified) &&
+          (!('rating' in existing()) || incoming().rating == existing().rating) &&
+          (!('completedJobsCount' in existing()) || incoming().completedJobsCount == existing().completedJobsCount) &&
+          (!('totalEarningsInr' in existing()) || incoming().totalEarningsInr == existing().totalEarningsInr) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'email', 'role', 'locationCity', 'upiId',
+            'avatar', 'bio', 'skills', 'verificationStatus', 'verificationRef'
+          ]) &&
+          (!('verificationStatus' in incoming()) ||
+            (!('verificationStatus' in existing()) && incoming().verificationStatus in ['unverified', 'pending_review']) ||
+            (('verificationStatus' in existing()) && (
+              incoming().verificationStatus == existing().verificationStatus ||
+              (existing().verificationStatus == 'unverified' && incoming().verificationStatus == 'pending_review')
+            )))
+        ) ||
+        (
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['aadhaarVerified', 'verificationStatus'])
+        )
+      );
+
+      match /chats/{chatId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(chatId) && isValidChatMessage(incoming(), userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(chatId);
+      }
+
+      match /savedPlaces/{placeId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(placeId) && isValidSavedPlace(incoming(), userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(placeId);
+      }
+
+      match /transcriptions/{noteId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(noteId) && isValidTranscription(incoming(), userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(noteId);
+      }
+    }
+
+    // ---------------------------------------------------------
+    // JOBS COLLECTION
+    // ---------------------------------------------------------
+    function isValidJobShape(data) {
+      return data.keys().hasAll([
+               'id', 'employerId', 'title', 'category', 'status',
+               'payRateInr', 'spotsTotal', 'spotsFilled', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'employerId', 'title', 'category', 'description', 'address',
+               'neighborhood', 'city', 'coordinates', 'payRateInr', 'payType',
+               'payoutSchedule', 'spotsTotal', 'spotsFilled', 'startTime', 'duration',
+               'requiredGear', 'employer', 'status', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             isValidId(data.employerId) &&
+             data.title is string && data.title.size() >= 5 && data.title.size() <= 150 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 300)) &&
+             (!('neighborhood' in data) || (data.neighborhood is string && data.neighborhood.size() <= 120)) &&
+             (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
+             (!('startTime' in data) || (data.startTime is string && data.startTime.size() <= 80)) &&
+             (!('duration' in data) || (data.duration is string && data.duration.size() <= 80)) &&
+             (!('payType' in data) || data.payType in ['daily', 'hourly', 'project']) &&
+             (!('payoutSchedule' in data) || (data.payoutSchedule is string && data.payoutSchedule.size() <= 80)) &&
+             data.status in ['open', 'in_progress', 'completed', 'cancelled'] &&
+             data.payRateInr is number && data.payRateInr >= 0 && data.payRateInr <= 100000 &&
+             data.spotsTotal is int && data.spotsTotal >= 1 && data.spotsTotal <= 500 &&
+             data.spotsFilled is int && data.spotsFilled >= 0 && data.spotsFilled <= data.spotsTotal &&
+             data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+             (!('coordinates' in data) || (
+               data.coordinates is map &&
+               data.coordinates.keys().hasOnly(['x', 'y', 'lat', 'lng']) &&
+               (!('x' in data.coordinates) || data.coordinates.x is number) &&
+               (!('y' in data.coordinates) || data.coordinates.y is number) &&
+               (!('lat' in data.coordinates) || (data.coordinates.lat is number && data.coordinates.lat >= -90 && data.coordinates.lat <= 90)) &&
+               (!('lng' in data.coordinates) || (data.coordinates.lng is number && data.coordinates.lng >= -180 && data.coordinates.lng <= 180))
+             )) &&
+             (!('employer' in data) || (
+               data.employer is map &&
+               data.employer.keys().hasOnly(['id', 'name', 'companyName', 'rating', 'reviewCount', 'verifiedStatus', 'badgeText', 'avatar', 'locationCity']) &&
+               data.employer.id == data.employerId &&
+               (!('name' in data.employer) || (data.employer.name is string && data.employer.name.size() <= 120)) &&
+               (!('companyName' in data.employer) || (data.employer.companyName is string && data.employer.companyName.size() <= 150)) &&
+               (!('rating' in data.employer) || (data.employer.rating is number && data.employer.rating >= 0 && data.employer.rating <= 5)) &&
+               (!('reviewCount' in data.employer) || (data.employer.reviewCount is int && data.employer.reviewCount >= 0)) &&
+               (!('verifiedStatus' in data.employer) || data.employer.verifiedStatus is bool) &&
+               (!('badgeText' in data.employer) || (data.employer.badgeText is string && data.employer.badgeText.size() <= 80)) &&
+               (!('avatar' in data.employer) || (data.employer.avatar is string && data.employer.avatar.size() <= 150000)) &&
+               (!('locationCity' in data.employer) || (data.employer.locationCity is string && data.employer.locationCity.size() <= 80))
+             )) &&
+             (!('requiredGear' in data) || (data.requiredGear is list && data.requiredGear.size() <= 20 && (data.requiredGear.size() == 0 || data.requiredGear[0] is string)));
+    }
+
+    match /jobs/{jobId} {
+      allow list: if true;
+      allow get: if isValidId(jobId);
+
+      allow create: if isSignedIn() &&
+                      isValidId(jobId) &&
+                      isValidJobShape(incoming()) &&
+                      incoming().id == jobId &&
+                      incoming().employerId == request.auth.uid &&
+                      incoming().spotsFilled == 0 &&
+                      incoming().status == 'open';
+
+      allow update: if isSignedIn() && isValidId(jobId) && isValidJobShape(incoming()) && (
+        // Case 1: Employer updating their own job (employerId, createdAt, spotsFilled immutable)
+        (
+          existing().employerId == request.auth.uid &&
+          incoming().employerId == existing().employerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().spotsFilled == existing().spotsFilled &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'description', 'address', 'neighborhood', 'city',
+            'coordinates', 'payRateInr', 'payType', 'payoutSchedule', 'spotsTotal',
+            'startTime', 'duration', 'requiredGear', 'status'
+          ])
+        ) ||
+        // Case 2: Atomic application transaction increments spotsFilled by exactly +1
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['spotsFilled']) &&
+          existing().status == 'open' &&
+          incoming().spotsFilled == existing().spotsFilled + 1 &&
+          incoming().spotsFilled <= existing().spotsTotal &&
+          !exists(/databases/$(database)/documents/applications/$(jobId + '_' + request.auth.uid)) &&
+          existsAfter(/databases/$(database)/documents/applications/$(jobId + '_' + request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/applications/$(jobId + '_' + request.auth.uid)).data.workerUid == request.auth.uid
+        )
+      );
+
+      allow delete: if isSignedIn() &&
+                      isValidId(jobId) &&
+                      ((existing().employerId == request.auth.uid && existing().spotsFilled == 0) || isAdmin());
+    }
+
+    // ---------------------------------------------------------
+    // APPLICATIONS COLLECTION
+    // ---------------------------------------------------------
+    function isValidApplication(data) {
+      return data.keys().hasAll(['id', 'jobId', 'employerId', 'workerUid', 'status']) &&
+             data.keys().hasOnly([
+               'id', 'jobId', 'employerId', 'workerUid', 'jobTitle', 'employerName',
+               'workerName', 'workerPhone', 'workerSkills', 'appliedAt', 'status',
+               'amountEarnedInr', 'payoutStatus', 'payoutReleasedAt',
+               'checkInTime', 'checkOutTime', 'ratingGiven', 'reviewComment',
+               'workerRatingGiven', 'workerReviewComment'
+             ]) &&
+             isValidId(data.id) &&
+             isValidId(data.jobId) &&
+             isValidId(data.employerId) &&
+             isValidId(data.workerUid) &&
+             data.status in ['pending', 'approved', 'shift_started', 'shift_completed', 'rejected', 'cancelled'] &&
+             (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 200)) &&
+             (!('employerName' in data) || (data.employerName is string && data.employerName.size() <= 150)) &&
+             (!('workerName' in data) || (data.workerName is string && data.workerName.size() <= 120)) &&
+             (!('workerPhone' in data) || (data.workerPhone is string && data.workerPhone.size() <= 30)) &&
+             (!('appliedAt' in data) || (data.appliedAt is string && data.appliedAt.size() <= 64)) &&
+             (!('checkInTime' in data) || (data.checkInTime is string && data.checkInTime.size() <= 64)) &&
+             (!('checkOutTime' in data) || (data.checkOutTime is string && data.checkOutTime.size() <= 64)) &&
+             (!('payoutReleasedAt' in data) || (data.payoutReleasedAt is string && data.payoutReleasedAt.size() <= 64)) &&
+             (!('payoutStatus' in data) || data.payoutStatus in ['pending', 'released_demo']) &&
+             (!('amountEarnedInr' in data) || (data.amountEarnedInr is number && data.amountEarnedInr >= 0 && data.amountEarnedInr <= 500000)) &&
+             (!('workerSkills' in data) || (data.workerSkills is list && data.workerSkills.size() <= 30 && (data.workerSkills.size() == 0 || data.workerSkills[0] is string))) &&
+             (!('ratingGiven' in data) || (data.ratingGiven is int && data.ratingGiven >= 1 && data.ratingGiven <= 5)) &&
+             (!('reviewComment' in data) || (data.reviewComment is string && data.reviewComment.size() <= 500)) &&
+             (!('workerRatingGiven' in data) || (data.workerRatingGiven is int && data.workerRatingGiven >= 1 && data.workerRatingGiven <= 5)) &&
+             (!('workerReviewComment' in data) || (data.workerReviewComment is string && data.workerReviewComment.size() <= 500));
+    }
+
+    match /applications/{appId} {
+      allow list: if isSignedIn() && (resource.data.workerUid == request.auth.uid || resource.data.employerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(appId) && (resource.data.workerUid == request.auth.uid || resource.data.employerId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+                      isValidId(appId) &&
+                      isValidApplication(incoming()) &&
+                      appId == incoming().jobId + '_' + request.auth.uid &&
+                      incoming().id == appId &&
+                      incoming().workerUid == request.auth.uid &&
+                      incoming().employerId != request.auth.uid &&
+                      incoming().status == 'pending' &&
+                      exists(/databases/$(database)/documents/jobs/$(incoming().jobId)) &&
+                      incoming().employerId == get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data.employerId;
+
+      allow update: if isSignedIn() &&
+                      isValidId(appId) &&
+                      isValidApplication(incoming()) &&
+                      incoming().id == existing().id &&
+                      incoming().jobId == existing().jobId &&
+                      incoming().employerId == existing().employerId &&
+                      incoming().workerUid == existing().workerUid && (
+        // Worker transitions
+        (
+          existing().workerUid == request.auth.uid && (
+            // Cancel pending or approved application
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+              existing().status in ['pending', 'approved'] &&
+              incoming().status == 'cancelled'
+            ) ||
+            // Shift check-in
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkInTime']) &&
+              existing().status == 'approved' &&
+              incoming().status == 'shift_started' &&
+              incoming().checkInTime is string && incoming().checkInTime.size() >= 1 && incoming().checkInTime.size() <= 64
+            )
+          )
+        ) ||
+        // Employer transitions
+        (
+          existing().employerId == request.auth.uid && (
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+              existing().status == 'pending' &&
+              incoming().status in ['approved', 'rejected']
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+              existing().status == 'approved' &&
+              incoming().status == 'rejected'
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'checkOutTime', 'payoutStatus', 'payoutReleasedAt'
+              ]) &&
+              existing().status == 'shift_started' &&
+              incoming().status == 'shift_completed' &&
+              (!('payoutStatus' in incoming()) || incoming().payoutStatus == 'released_demo')
+            )
+          )
+        )
+      );
+    }
+
+    // ---------------------------------------------------------
+    // PROOF-IMAGE VERIFIED REVIEWS COLLECTION
+    // ---------------------------------------------------------
+    function isValidProofImageItem(item, reviewerUid, applicationId) {
+      return item is map &&
+             item.keys().hasAll(['url', 'storagePath', 'fileName', 'contentType', 'sizeBytes']) &&
+             item.keys().hasOnly(['url', 'storagePath', 'fileName', 'contentType', 'sizeBytes']) &&
+             item.url is string &&
+             item.url.size() >= 20 &&
+             item.url.size() <= 1500 &&
+             item.url.matches('^https://(firebasestorage\\.googleapis\\.com|storage\\.googleapis\\.com)/.+') &&
+             !item.url.matches('(?i).*\\.svg([?#].*)?$') &&
+             item.storagePath is string &&
+             item.storagePath.size() >= 10 &&
+             item.storagePath.size() <= 300 &&
+             item.storagePath.matches('^reviews/' + reviewerUid + '/' + applicationId + '/.+') &&
+             !item.storagePath.matches('(?i).*\\.svg$') &&
+             item.fileName is string &&
+             item.fileName.size() >= 1 &&
+             item.fileName.size() <= 160 &&
+             !item.fileName.matches('(?i).*\\.svg$') &&
+             item.contentType in ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'] &&
+             item.sizeBytes is int &&
+             item.sizeBytes > 0 &&
+             item.sizeBytes <= 5242880;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll([
+               'id', 'applicationId', 'jobId', 'jobTitle', 'reviewerUid', 'reviewerName',
+               'reviewerRole', 'revieweeUid', 'revieweeName', 'rating', 'comment',
+               'proofImages', 'verificationStatus', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'applicationId', 'jobId', 'jobTitle', 'reviewerUid', 'reviewerName',
+               'reviewerRole', 'revieweeUid', 'revieweeName', 'rating', 'comment',
+               'proofImages', 'verificationStatus', 'rejectionReason',
+               'moderatedBy', 'moderatedAt', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.id) &&
+             isValidId(data.applicationId) &&
+             isValidId(data.jobId) &&
+             isValidId(data.reviewerUid) &&
+             isValidId(data.revieweeUid) &&
+             data.reviewerUid != data.revieweeUid &&
+             data.reviewerRole in ['worker', 'employer'] &&
+             data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 200 &&
+             data.reviewerName is string && data.reviewerName.size() >= 2 && data.reviewerName.size() <= 100 &&
+             data.revieweeName is string && data.revieweeName.size() >= 1 && data.revieweeName.size() <= 120 &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             data.comment is string && data.comment.size() >= 3 && data.comment.size() <= 1000 &&
+             data.proofImages is list &&
+             data.proofImages.size() >= 1 &&
+             data.proofImages.size() <= 5 &&
+             isValidProofImageItem(data.proofImages[0], data.reviewerUid, data.applicationId) &&
+             (data.proofImages.size() < 2 || isValidProofImageItem(data.proofImages[1], data.reviewerUid, data.applicationId)) &&
+             (data.proofImages.size() < 3 || isValidProofImageItem(data.proofImages[2], data.reviewerUid, data.applicationId)) &&
+             (data.proofImages.size() < 4 || isValidProofImageItem(data.proofImages[3], data.reviewerUid, data.applicationId)) &&
+             (data.proofImages.size() < 5 || isValidProofImageItem(data.proofImages[4], data.reviewerUid, data.applicationId)) &&
+             data.verificationStatus in ['pending', 'approved', 'rejected'] &&
+             (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+             (!('moderatedBy' in data) || (data.moderatedBy is string && data.moderatedBy.size() <= 128)) &&
+             (!('moderatedAt' in data) || (data.moderatedAt is string && data.moderatedAt.size() <= 64)) &&
+             data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+             data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    match /reviews/{reviewId} {
+      allow list: if isSignedIn() && (
+        resource.data.verificationStatus == 'approved' ||
+        resource.data.reviewerUid == request.auth.uid ||
+        resource.data.revieweeUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow get: if isSignedIn() && isValidId(reviewId) && (
+        existing().verificationStatus == 'approved' ||
+        existing().reviewerUid == request.auth.uid ||
+        existing().revieweeUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+                      isValidId(reviewId) &&
+                      isValidReview(incoming()) &&
+                      reviewId == incoming().applicationId + '_' + request.auth.uid &&
+                      incoming().id == reviewId &&
+                      incoming().reviewerUid == request.auth.uid &&
+                      incoming().verificationStatus == 'pending' &&
+                      !('moderatedBy' in incoming()) &&
+                      !('moderatedAt' in incoming()) &&
+                      exists(/databases/$(database)/documents/applications/$(incoming().applicationId)) &&
+                      get(/databases/$(database)/documents/applications/$(incoming().applicationId)).data.status == 'shift_completed' &&
+                      get(/databases/$(database)/documents/applications/$(incoming().applicationId)).data.jobId == incoming().jobId &&
+                      (
+                        (
+                          incoming().reviewerRole == 'worker' &&
+                          get(/databases/$(database)/documents/applications/$(incoming().applicationId)).data.workerUid == request.auth.uid &&
+                          incoming().revieweeUid == get(/databases/$(database)/documents/applications/$(incoming().applicationId)).data.employerId
+                        ) ||
+                        (
+                          incoming().reviewerRole == 'employer' &&
+                          get(/databases/$(database)/documents/applications/$(incoming().applicationId)).data.employerId == request.auth.uid &&
+                          incoming().revieweeUid == get(/databases/$(database)/documents/applications/$(incoming().applicationId)).data.workerUid
+                        )
+                      );
+
+      allow update: if isAdmin() &&
+                      isValidId(reviewId) &&
+                      isValidReview(incoming()) &&
+                      incoming().id == existing().id &&
+                      incoming().applicationId == existing().applicationId &&
+                      incoming().jobId == existing().jobId &&
+                      incoming().reviewerUid == existing().reviewerUid &&
+                      incoming().revieweeUid == existing().revieweeUid &&
+                      incoming().reviewerRole == existing().reviewerRole &&
+                      incoming().rating == existing().rating &&
+                      incoming().proofImages == existing().proofImages &&
+                      incoming().createdAt == existing().createdAt &&
+                      incoming().verificationStatus in ['approved', 'rejected'] &&
+                      (incoming().verificationStatus != 'rejected' || ('rejectionReason' in incoming() && incoming().rejectionReason.size() >= 3)) &&
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'verificationStatus', 'rejectionReason', 'moderatedBy', 'moderatedAt', 'updatedAt'
+                      ]);
+
+      allow delete: if isValidId(reviewId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().reviewerUid == request.auth.uid && existing().verificationStatus == 'pending')
+      );
+    }
+
+    // ---------------------------------------------------------
+    // USER NOTIFICATIONS COLLECTION
+    // ---------------------------------------------------------
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+               'id', 'recipientUid', 'senderUid', 'type', 'title', 'body', 'read', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'recipientUid', 'senderUid', 'type', 'title', 'body', 'relatedId', 'read', 'createdAt'
+             ]) &&
+             isValidId(data.id) &&
+             isValidId(data.recipientUid) &&
+             isValidId(data.senderUid) &&
+             data.type in [
+               'application_update', 'shift_checkin', 'shift_completed',
+               'review_submitted', 'review_approved', 'review_rejected', 'system'
+             ] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 500 &&
+             (!('relatedId' in data) || (data.relatedId is string && data.relatedId.size() <= 128)) &&
+             data.read is bool &&
+             data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    match /notifications/{notifId} {
+      allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(notifId) && resource.data.recipientUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                      isValidId(notifId) &&
+                      isValidNotification(incoming()) &&
+                      incoming().id == notifId &&
+                      incoming().senderUid == request.auth.uid &&
+                      incoming().read == false;
+
+      allow update: if isSignedIn() &&
+                      isValidId(notifId) &&
+                      isValidNotification(incoming()) &&
+                      existing().recipientUid == request.auth.uid &&
+                      incoming().id == existing().id &&
+                      incoming().recipientUid == existing().recipientUid &&
+                      incoming().senderUid == existing().senderUid &&
+                      incoming().createdAt == existing().createdAt &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+      allow delete: if isSignedIn() && isValidId(notifId) && existing().recipientUid == request.auth.uid;
+    }
+  }
+}

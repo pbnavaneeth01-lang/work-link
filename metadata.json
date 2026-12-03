@@ -1,0 +1,6 @@
+{
+  "name": "WorkLink - Nearby Jobs for Workers & Employers",
+  "description": "Connecting unskilled and semi-skilled workers with nearby daily, shift, and short-term job opportunities with transparent wages, employer trust ratings, and post-job verification.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,25 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Deny everything else by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Proof images for completed-shift reviews
+    // Path structure: reviews/{reviewerUid}/{applicationId}/{fileName}
+    match /reviews/{reviewerUid}/{applicationId}/{fileName} {
+      allow read: if request.auth != null;
+
+      allow create, update: if request.auth != null
+                            && request.auth.uid == reviewerUid
+                            && fileName.size() <= 180
+                            && request.resource != null
+                            && request.resource.size > 0
+                            && request.resource.size <= 5 * 1024 * 1024
+                            && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+
+      allow delete: if request.auth != null && request.auth.uid == reviewerUid;
+    }
+  }
+}
